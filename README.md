@@ -1,0 +1,162 @@
+# Nova Kine status light
+
+Turns the connection LED on a Luminkey Nova Kine keyboard into a status light. It blinks in a colour you choose when something needs you: a finished download, a failed backup, a website that's down, Claude Code waiting for an answer, or anything else you can check with a script.
+
+You set it up in one config file, and you can add your own kinds of checks with a few lines of Python.
+
+## What you need
+
+- A Nova Kine connected by USB. This has been tested on one keyboard (USB ID `36B0:3124`).
+- Windows 10 or 11
+- [Python](https://www.python.org/downloads/) 3.10 or newer
+
+## Install
+
+Download this project, open PowerShell in its folder and run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
+
+This starts the light, adds a tray icon, and makes it start when you log in. Run the same command again to update. Everything is installed in `.nova-kine-light` in your user folder.
+
+To check that it works, create the example trigger's file. The LED should blink orange:
+
+```powershell
+New-Item "$HOME\.nova-kine-light\triggers\example"
+```
+
+Delete the file to stop it:
+
+```powershell
+Remove-Item "$HOME\.nova-kine-light\triggers\example"
+```
+
+To uninstall:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall
+```
+
+## Set up your triggers
+
+Right-click the tray icon and choose **Edit config**. Changes apply when you save. If there's a mistake, a notification tells you what it is and the old config stays in use.
+
+```json
+{
+  "always_on": { "color": "#404040", "enabled": false },
+  "triggers": [
+    { "name": "backup-failed", "source": "file", "color": "#FF0000", "blink": "double" },
+    { "name": "site-down", "source": "url", "url": "https://example.com", "on_when": "failure", "color": "#FF00B4" }
+  ]
+}
+```
+
+`always_on` is a steady light for when no trigger is active. Active triggers take turns, half a second each, in the order you list them.
+
+| Trigger setting | What it does |
+|---|---|
+| `name` | Your label for it. Each one must be different |
+| `source` | What to check. See the next table |
+| `color` | RGB hex. Darker colours are dimmer |
+| `blink` | `single` (default), `double` or `triple` |
+| `blink_waiting` | The blink for sources that can report "waiting". Default `double` |
+| `every` | Seconds between checks |
+| `on_when` | `success` (default) or `failure`, to light up when the check fails instead |
+| `enabled` | `false` switches the trigger off without deleting it |
+
+| Source | The light is on while | Settings |
+|---|---|---|
+| `file` | A file exists | `path` (default: `.nova-kine-light\triggers\<name>`) |
+| `command` | A Windows command succeeds | `command` |
+| `url` | A web address loads | `url` |
+| `transmission` | A finished torrent is still listed in Transmission | `urls`: a list, tried in order |
+| `claude-code` | A Claude Code session has finished or needs you | Needs hooks, see below |
+| `claude-desktop` | A Claude desktop chat has finished or needs you. **Experimental** | `waiting_clears_with_notification` |
+
+`file` is the simplest way to connect another program: have it create the file to turn the light on and delete it to turn it off.
+
+## Add your own source
+
+Save a Python file in `.nova-kine-light\sources`. Its name becomes the source name, so this one, `low_disk.py`, is `"source": "low-disk"`:
+
+```python
+import shutil
+
+EVERY = 60             # seconds between checks
+REQUIRED = ("drive",)  # settings the trigger must have
+
+
+def check(trigger):
+    return shutil.disk_usage(trigger["drive"]).free < 20e9
+```
+
+Then add a trigger that uses it:
+
+```json
+{ "name": "disk", "source": "low-disk", "drive": "C:\\", "color": "#FFFF00" }
+```
+
+`check` gets the trigger's settings and returns `True` or `False`, or one of these states:
+
+- `"idle"`: no light
+- `"unread"`: the trigger's normal `blink`
+- `"waiting"`: its `blink_waiting`, for something more urgent
+
+Two more functions are optional. `menu()` returns lines for the tray menu as `[(text, link or None)]`, and `clear()` runs when you choose **Clear lights**.
+
+- After changing a source, save the config again to reload it.
+- If `check` raises an error, the light stays off and the error goes to `.nova-kine-light\light.log`.
+- A file with the same name as a built-in source replaces it. The built-in ones in [sources](sources) are good starting points.
+
+## Claude Code
+
+The `claude-code` source needs hooks, which tell the light what each session is doing. To add them to Claude Code on Windows, install with:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -ClaudeHooks
+```
+
+If you use Claude Code in WSL, run this there too, with your Windows user name:
+
+```bash
+python3 /mnt/c/Users/<you>/.nova-kine-light/app/claude_code_hook.py install
+```
+
+Use `uninstall` instead of `install` to remove them. Your original settings are saved as `settings.json.before-nova-kine-light`.
+
+Then add the trigger:
+
+```json
+{ "name": "code", "source": "claude-code", "color": "#FF5400" }
+```
+
+A single blink means a reply is finished, and looking at it turns the light off. A double blink means Claude is waiting for you, and it stays on until you answer.
+
+`claude-desktop` covers regular chats in the Claude desktop app. The app has no official way to report them, so this pieces it together from Windows notifications and the app's window, and a Claude update could break it. Finished replies are only noticed if your phone's Claude notifications are mirrored to Windows by Phone Link.
+
+## How the LED works
+
+You don't need this to use the light, but it's enough to write your own program from scratch.
+
+The keyboard accepts VIA commands over raw HID: vendor ID `0x36B0`, product ID `0x3124`, usage page `0xFF60`. Send 32-byte reports, padded with zeros, with report ID 0:
+
+| Bytes | What it does |
+|---|---|
+| `07 02 02 05` | Solid light. Send this once after connecting |
+| `07 02 04 <hue> <saturation>` | Set the colour, each 0 to 255 |
+| `07 02 01 <brightness>` | Set the brightness. 0 is off |
+
+**Don't send the save command (`09 02`).** Without it, nothing is stored on the keyboard, and replugging it brings back its own lighting.
+
+## Tests
+
+These run anywhere with Python, without the keyboard:
+
+```bash
+python3 tests.py
+```
+
+## Licence
+
+[MIT](LICENSE). This is an unofficial project, not affiliated with Luminkey or Anthropic.

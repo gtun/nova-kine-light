@@ -1,0 +1,356 @@
+"""Nova Kine status light: blinks the keyboard's connection LED when something needs you.
+
+Triggers are set in ~/.nova-kine-light/config.json. What a trigger can watch is defined by the
+files in sources/. See README.md.
+
+  nova_kine_light.py                          run with the tray icon
+  nova_kine_light.py --test code=waiting      show a trigger's blink for 8 s, then exit
+"""
+import colorsys
+import ctypes
+import importlib.util
+import json
+import logging
+import logging.handlers
+import re
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from pathlib import Path
+
+HOME = Path.home() / ".nova-kine-light"
+CONFIG = HOME / "config.json"
+BUILT_IN = Path(__file__).resolve().parent / "sources"
+SOURCE_FOLDERS = [HOME / "sources", BUILT_IN]  # yours first, so you can replace a built-in one
+sys.path.append(str(BUILT_IN))  # so sources can share helper files like _claude.py
+
+VID, PID, USAGE_PAGE = 0x36B0, 0x3124, 0xFF60
+COLORS = {"red": 0, "orange": 14, "yellow": 43, "green": 85, "cyan": 128, "blue": 170, "purple": 191, "pink": 225}
+BLINKS = {"single": 1, "double": 2, "triple": 3}  # pulses per half-second turn
+STATES = ("idle", "unread", "waiting")
+
+log = logging.getLogger("nova_kine_light")
+
+
+# --- Config ------------------------------------------------------------
+
+_modules = {}
+
+
+def load_source(name):
+    """Import sources/<name>.py ("my-source" -> my_source.py), again if the file has changed."""
+    if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9][\w-]*", name):
+        for folder in SOURCE_FOLDERS:
+            path = folder / f"{name.replace('-', '_')}.py"
+            if path.exists():
+                mtime = path.stat().st_mtime
+                if _modules.get(path, (None,))[0] != mtime:
+                    spec = importlib.util.spec_from_file_location(f"source_{path.stem}", path)
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    _modules[path] = (mtime, module)
+                return _modules[path][1]
+    names = {p.stem.replace("_", "-") for f in SOURCE_FOLDERS for p in f.glob("[!_]*.py")}
+    raise ValueError(f"no source called {name!r}. Available: {', '.join(sorted(names))}")
+
+
+def parse_color(color):
+    """"#RRGGBB", a colour name or a hue (0-255) -> the keyboard's (hue, saturation, brightness), or None."""
+    if isinstance(color, str) and re.fullmatch(r"#?[0-9a-fA-F]{6}", color):
+        r, g, b = bytes.fromhex(color.lstrip("#"))
+        h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
+        return (round(h * 255), round(s * 255), round(v * 200)) if v else None
+    hue = color if type(color) is int and 0 <= color <= 255 else COLORS.get(color)
+    return None if hue is None else (hue, 255, 200)
+
+
+def load_config(text):
+    """Return (enabled triggers in blink order, always-on colour or None), or raise ValueError saying what's wrong."""
+    config = json.loads(text)
+    triggers, names = [], set()
+    for t in config["triggers"]:
+        name = t.get("name")
+        if not name or name in names:
+            raise ValueError(f"every trigger needs its own name (problem: {name!r})")
+        names.add(name)
+        try:
+            module = load_source(t.get("source"))
+        except ValueError:
+            raise
+        except Exception as e:
+            raise ValueError(f"{name}: source {t.get('source')!r} has an error: {e}") from e
+        t = {"blink": "single", "blink_waiting": "double", "on_when": "success", "enabled": True,
+             "every": getattr(module, "EVERY", 30), **t, "module": module}
+        for key in ("blink", "blink_waiting"):
+            if t[key] not in BLINKS:
+                raise ValueError(f"{name}: {key} must be one of {', '.join(BLINKS)}")
+        if t["on_when"] not in ("success", "failure"):
+            raise ValueError(f"{name}: on_when must be success or failure")
+        for key in getattr(module, "REQUIRED", ()):
+            if not t.get(key):
+                raise ValueError(f'{name}: needs "{key}"')
+        if type(t["every"]) not in (int, float) or t["every"] < 0.5:
+            raise ValueError(f"{name}: every must be at least 0.5 seconds")
+        if type(t["enabled"]) is not bool:
+            raise ValueError(f"{name}: enabled must be true or false, without quotes")
+        t["hsv"] = parse_color(t.get("color"))
+        if not t["hsv"]:
+            raise ValueError(f'{name}: color must be hex like "#FF5400" (not black) or one of {", ".join(COLORS)}')
+        triggers.append(t)
+
+    steady = {"enabled": True, **(config.get("always_on") or {"enabled": False})}
+    if type(steady["enabled"]) is not bool:
+        raise ValueError("always_on: enabled must be true or false, without quotes")
+    always_on = parse_color(steady.get("color")) if steady["enabled"] else None
+    if steady["enabled"] and not always_on:
+        raise ValueError('always_on: color must be hex like "#FF5400" (not black)')
+    return [t for t in triggers if t["enabled"]], always_on
+
+
+def to_state(result, trigger):
+    """Sources return a state, or True/False, which on_when can flip."""
+    if isinstance(result, bool):
+        return "unread" if result == (trigger["on_when"] == "success") else "idle"
+    if result not in STATES:
+        raise ValueError(f"check() must return True, False or one of {', '.join(STATES)}, not {result!r}")
+    return result
+
+
+# --- LED ---------------------------------------------------------------
+
+class Led(threading.Thread):
+    """Runs the pattern. Never sends the VIA save command (09 02), so replugging restores the keyboard's own lighting."""
+
+    def __init__(self):
+        super().__init__(daemon=True)
+        self.triggers = []
+        self.states = {}
+        self.always_on = None  # steady colour while no trigger is active
+        self.resting = False  # True once the LED shows the steady colour (or off)
+        self.changed = threading.Event()
+        self.stopping = False
+        self.dev = None
+
+    def configure(self, triggers, always_on):
+        self.always_on = always_on
+        self.states = {t["name"]: self.states.get(t["name"], "idle") for t in triggers}
+        self.triggers = triggers
+        self.resting = False
+        self.changed.set()
+
+    def set(self, name, state):
+        if self.states.get(name, state) != state:
+            log.info("%s: %s -> %s", name, self.states[name], state)
+            self.states[name] = state
+            self.changed.set()
+
+    def send(self, *data):
+        if self.dev.write(bytes([0, *data]).ljust(33, b"\0")) < 0:
+            raise OSError("keyboard write failed")
+
+    def show(self, hsv):
+        hue, saturation, brightness = hsv
+        self.send(7, 2, 4, hue, saturation)
+        self.send(7, 2, 1, brightness)
+
+    def connect(self):
+        import hid
+        for d in hid.enumerate(VID, PID):
+            if d["usage_page"] == USAGE_PAGE:
+                self.dev = hid.device()
+                self.dev.open_path(d["path"])
+                self.dev.set_nonblocking(1)
+                self.send(7, 2, 2, 5)  # effect = solid
+                self.resting = False
+                log.info("keyboard connected")
+                return True
+        return False
+
+    def pulse(self, hsv, seconds):
+        self.show(hsv)
+        time.sleep(seconds * 0.6)
+        self.send(7, 2, 1, 0)
+        time.sleep(seconds * 0.4)
+
+    def run(self):
+        while not self.stopping:
+            try:
+                if not self.dev and not self.connect():
+                    time.sleep(2)
+                    continue
+                while self.dev.read(32):  # drain replies; raises if unplugged
+                    pass
+                self.changed.clear()
+                active = [(t, self.states.get(t["name"], "idle")) for t in self.triggers]
+                active = [(t, state) for t, state in active if state != "idle"]
+                for t, state in active:
+                    if self.stopping:
+                        break
+                    pulses = BLINKS[t["blink_waiting" if state == "waiting" else "blink"]]
+                    for _ in range(pulses):
+                        self.pulse(t["hsv"], 0.5 / pulses)
+                if active:
+                    self.resting = False
+                else:
+                    if not self.resting:
+                        self.resting = True
+                        self.show(self.always_on or (0, 0, 0))
+                    self.changed.wait(2)
+            except (OSError, ValueError) as e:
+                log.info("keyboard disconnected: %s", e)
+                if self.dev:
+                    self.dev.close()
+                self.dev = None
+                time.sleep(2)
+        if self.dev:
+            self.send(7, 2, 1, 0)
+            self.dev.close()
+
+    def stop(self):
+        self.stopping = True
+        self.changed.set()
+        self.join(5)
+
+
+# --- Triggers ----------------------------------------------------------
+
+class Watcher(threading.Thread):
+    """Loads the config, again whenever it's saved, and runs each trigger's check in its own thread."""
+
+    def __init__(self, led):
+        super().__init__(daemon=True)
+        self.led = led
+        self.triggers, self.config_time = [], None
+        self.notify = lambda message: None
+        self.on_change = lambda: None
+        self.shown, self.lock = None, threading.Lock()
+
+    def run(self):
+        while True:
+            try:
+                self.reload()
+            except Exception:
+                log.exception("can't read the config")
+            time.sleep(1)
+
+    def reload(self):
+        mtime = CONFIG.stat().st_mtime
+        if mtime == self.config_time:
+            return
+        self.config_time = mtime
+        try:
+            triggers, always_on = load_config(CONFIG.read_text(encoding="utf-8-sig"))
+        except (ValueError, KeyError, TypeError, AttributeError) as e:
+            log.error("config not loaded: %s", e)
+            self.notify(f"Config not loaded, keeping the old one. {e}")
+            return
+        self.triggers = triggers
+        self.led.configure(triggers, always_on)
+        log.info("config loaded: %s", ", ".join(t["name"] for t in triggers))
+        for t in triggers:
+            threading.Thread(target=self.watch, args=(t, triggers), daemon=True).start()
+        self.refresh()
+
+    def watch(self, t, triggers):
+        """Ends when a new config replaces this one."""
+        last_error = None
+        while self.triggers is triggers:
+            try:
+                state, error = to_state(t["module"].check(t), t), None
+            except Exception as e:  # no light if a source fails, but say why in the log
+                state, error = "idle", repr(e)
+                if error != last_error:
+                    log.exception("%s: check failed", t["name"])
+            last_error = error
+            if self.triggers is triggers:
+                self.led.set(t["name"], state)
+                self.refresh()
+            time.sleep(t["every"])
+
+    def menu(self):
+        """Extra tray lines from sources that have them: [(text, link or None)]."""
+        return [item for t in self.triggers if hasattr(t["module"], "menu") for item in t["module"].menu()]
+
+    def clear(self):
+        for t in self.triggers:
+            if hasattr(t["module"], "clear"):
+                t["module"].clear()
+
+    def refresh(self):
+        with self.lock:
+            shown = (self.menu(), dict(self.led.states))
+            if shown != self.shown:
+                self.shown = shown
+                self.on_change()
+
+
+# --- App ---------------------------------------------------------------
+
+def run_tray(led, watcher):
+    import pystray
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    ImageDraw.Draw(img).ellipse((8, 8, 56, 56), fill=(217, 119, 87, 255))
+
+    def open_link(link):
+        return lambda: webbrowser.open(link)
+
+    def menu():
+        for text, link in watcher.menu():
+            yield pystray.MenuItem(text.replace("&", "&&"), open_link(link) if link else None, enabled=bool(link))
+        active = [f"{n}: {s}" for n, s in led.states.items() if s != "idle"]
+        yield pystray.MenuItem(", ".join(active) or "Nothing to show", None, enabled=False)
+        yield pystray.Menu.SEPARATOR
+        yield pystray.MenuItem("Clear lights", lambda: watcher.clear())
+        yield pystray.MenuItem("Edit config", lambda: subprocess.Popen(["notepad.exe", str(CONFIG)]))
+        yield pystray.MenuItem("Quit", lambda i: i.stop())
+
+    icon = pystray.Icon("nova_kine_light", img, "Nova Kine light", pystray.Menu(menu))
+
+    def refresh():
+        texts = ", ".join(text for text, _ in watcher.menu())
+        icon.title = f"Nova Kine light: {texts}"[:120] if texts else "Nova Kine light"
+        icon.update_menu()
+
+    watcher.on_change = refresh
+    watcher.notify = lambda message: icon.notify(message[:250], "Nova Kine light")
+    icon.run()
+
+
+def main():
+    HOME.mkdir(exist_ok=True)
+    handlers = [logging.handlers.RotatingFileHandler(HOME / "light.log", maxBytes=500_000, backupCount=1,
+                                                     encoding="utf-8")]
+    if sys.stdout:
+        handlers.append(logging.StreamHandler(sys.stdout))
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", handlers=handlers)
+    logging.getLogger("comtypes").setLevel(logging.WARNING)
+
+    led = Led()
+    if sys.argv[1:2] == ["--test"]:
+        led.configure(*load_config(CONFIG.read_text(encoding="utf-8-sig")))
+        for arg in sys.argv[2:]:
+            led.set(*arg.split("="))
+        led.start()
+        time.sleep(8)
+        led.stop()
+        return
+
+    ctypes.windll.kernel32.CreateMutexW(None, False, "NovaKineLight")
+    if ctypes.windll.kernel32.GetLastError() == 183:
+        log.info("already running")
+        return
+    watcher = Watcher(led)
+    led.start()
+    watcher.start()
+    try:
+        run_tray(led, watcher)
+    finally:
+        led.stop()
+
+
+if __name__ == "__main__":
+    main()

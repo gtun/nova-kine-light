@@ -1,0 +1,8 @@
+{
+  "always_on": { "color": "#404040", "enabled": false },
+  "triggers": [
+    { "name": "example", "source": "file", "color": "#FF5400" },
+    { "name": "notepad-open", "source": "command", "color": "#0000FF", "every": 5, "enabled": false,
+      "command": "tasklist | find /i \"notepad.exe\"" }
+  ]
+}
