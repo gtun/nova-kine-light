@@ -1,5 +1,7 @@
 """python3 tests.py (no keyboard or Windows needed)"""
 import json
+import os
+import tempfile
 import unittest
 
 import nova_kine_light as light
@@ -110,6 +112,17 @@ class ClaudeSources(unittest.TestCase):
         self.assertEqual(desktop.chat_status("LEDs", ["New", "LEDs Running"]), "answered")
         self.assertEqual(desktop.chat_status("LEDs", ["New", "Other chat"]), None)
         self.assertEqual(desktop.chat_status("LEDs", ["LEDs on keyboard Awaiting answer"]), None)
+
+
+class File(unittest.TestCase):
+    def test_max_age(self):
+        check = light.load_source("file").check
+        with tempfile.NamedTemporaryFile() as f:
+            self.assertTrue(check({"name": "x", "path": f.name}))
+            os.utime(f.name, (0, 0))
+            self.assertTrue(check({"name": "x", "path": f.name}))
+            self.assertFalse(check({"name": "x", "path": f.name, "max_age": 15}))
+        self.assertFalse(check({"name": "x", "path": f.name}))
 
 
 class HomeAssistant(unittest.TestCase):

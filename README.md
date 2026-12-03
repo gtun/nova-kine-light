@@ -67,7 +67,7 @@ Right-click the tray icon and choose **Edit config**. Changes apply when you sav
 
 | Source | The light is on while | Settings |
 |---|---|---|
-| `file` | A file exists | `path` (default: `.nova-kine-light\triggers\<name>`) |
+| `file` | A file exists | `path` (default: `.nova-kine-light\triggers\<name>`), `max_age` (ignore the file if it wasn't written in this many seconds) |
 | `command` | A Windows command succeeds | `command` |
 | `url` | A web address loads | `url` |
 | `transmission` | A finished torrent is still listed in Transmission | `urls`: a list, tried in order |
