@@ -27,7 +27,7 @@ class Config(unittest.TestCase):
 
     def test_defaults(self):
         t = self.load()
-        self.assertEqual((t["hsv"], t["blink"], t["every"]), ((0, 255, 200), "single", 0.5))
+        self.assertEqual((t["hsv"], t["severity"], t["severity_waiting"], t["every"]), ((0, 255, 200), 1, 2, 0.5))
 
     def test_colors(self):
         for name, hex_code in (("blue", "#0000FF"), ("orange", "#FF5400"), ("green", "#00ff00")):
@@ -35,19 +35,25 @@ class Config(unittest.TestCase):
         self.assertEqual(self.load(color="#FFFFFF")["hsv"], (0, 0, 200))
 
     def test_mistakes_are_explained(self):
-        for bad in ({"color": "mauve"}, {"color": "#000000"}, {"color": "#FFF"}, {"enabled": "false"}, {"blink": "fast"},
+        for bad in ({"color": "mauve"}, {"color": "#000000"}, {"color": "#FFF"}, {"enabled": "false"}, {"severity": 0}, {"severity": "high"},
                     {"source": "magic"}, {"source": "../x"}, {"source": "_claude"}, {"source": "url"}, {"every": 0}):
             with self.assertRaises(ValueError, msg=bad):
                 self.load(**bad)
 
     def test_disabled_trigger_and_always_on(self):
         off = {"name": "x", "source": "file", "color": "red", "enabled": False}
-        self.assertEqual(light.load_config(json.dumps({"triggers": [off]})), ([], None))
+        self.assertEqual(light.load_config(json.dumps({"triggers": [off]})), ([], None, 1.0))
         on = {"triggers": [], "always_on": {"color": "#FFFFFF"}}
         self.assertEqual(light.load_config(json.dumps(on))[1], (0, 0, 200))
 
     def test_example_config_loads(self):
         self.assertEqual(len(light.load_config((light.BUILT_IN.parent / "config.example.json").read_text())[0]), 1)
+
+    def test_highest_severity(self):
+        self.assertEqual(self.load(severity=5)["severity"], 5)
+
+    def test_fade(self):
+        self.assertEqual([round(light.fade(t), 2) for t in (0, 0.1, 0.2, 0.5, 0.6, 0.7, 0.9)], [0, 0.25, 1, 1, 0.25, 0, 0])
 
     def test_check_results(self):
         self.assertEqual(light.to_state(True, {"on_when": "success"}), "unread")
@@ -104,6 +110,18 @@ class ClaudeSources(unittest.TestCase):
         self.assertEqual(desktop.chat_status("LEDs", ["New", "LEDs Running"]), "answered")
         self.assertEqual(desktop.chat_status("LEDs", ["New", "Other chat"]), None)
         self.assertEqual(desktop.chat_status("LEDs", ["LEDs on keyboard Awaiting answer"]), None)
+
+
+class HomeAssistant(unittest.TestCase):
+    def test_matches(self):
+        m = light.load_source("home-assistant").matches
+        self.assertTrue(m("on", {}))
+        self.assertTrue(m("open", {"is": ["open", "opening"]}))
+        self.assertFalse(m("off", {}))
+        self.assertTrue(m("On Battery", {"is_not": ["Online"]}))
+        self.assertFalse(m("normal", {"is_not": "normal"}))
+        self.assertTrue(m("3.2", {"below": 5}))
+        self.assertFalse(m("7", {"above": 2, "below": 5}))
 
 
 if __name__ == "__main__":

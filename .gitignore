@@ -1,5 +1,6 @@
 # Home network details stay out of git
 config.json
+home-assistant.json
 nova-kine-claude-notifier-spec.md
 CLAUDE.md
 *:Zone.Identifier

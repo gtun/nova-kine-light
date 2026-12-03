@@ -28,7 +28,7 @@ sys.path.append(str(BUILT_IN))  # so sources can share helper files like _claude
 
 VID, PID, USAGE_PAGE = 0x36B0, 0x3124, 0xFF60
 COLORS = {"red": 0, "orange": 14, "yellow": 43, "green": 85, "cyan": 128, "blue": 170, "purple": 191, "pink": 225}
-BLINKS = {"single": 1, "double": 2, "triple": 3}  # pulses per half-second turn
+MAX_SEVERITY = 5
 STATES = ("idle", "unread", "waiting")
 
 log = logging.getLogger("nova_kine_light")
@@ -67,7 +67,8 @@ def parse_color(color):
 
 
 def load_config(text):
-    """Return (enabled triggers in blink order, always-on colour or None), or raise ValueError saying what's wrong."""
+    """Return (enabled triggers in blink order, always-on colour or None, seconds per turn),
+    or raise ValueError saying what's wrong."""
     config = json.loads(text)
     triggers, names = [], set()
     for t in config["triggers"]:
@@ -81,11 +82,11 @@ def load_config(text):
             raise
         except Exception as e:
             raise ValueError(f"{name}: source {t.get('source')!r} has an error: {e}") from e
-        t = {"blink": "single", "blink_waiting": "double", "on_when": "success", "enabled": True,
+        t = {"severity": 1, "severity_waiting": 2, "on_when": "success", "enabled": True,
              "every": getattr(module, "EVERY", 30), **t, "module": module}
-        for key in ("blink", "blink_waiting"):
-            if t[key] not in BLINKS:
-                raise ValueError(f"{name}: {key} must be one of {', '.join(BLINKS)}")
+        for key in ("severity", "severity_waiting"):
+            if type(t[key]) is not int or not 1 <= t[key] <= MAX_SEVERITY:
+                raise ValueError(f"{name}: {key} must be a whole number from 1 to {MAX_SEVERITY}")
         if t["on_when"] not in ("success", "failure"):
             raise ValueError(f"{name}: on_when must be success or failure")
         for key in getattr(module, "REQUIRED", ()):
@@ -106,7 +107,10 @@ def load_config(text):
     always_on = parse_color(steady.get("color")) if steady["enabled"] else None
     if steady["enabled"] and not always_on:
         raise ValueError('always_on: color must be hex like "#FF5400" (not black)')
-    return [t for t in triggers if t["enabled"]], always_on
+    blink_ms = config.get("blink_ms", 1000)
+    if type(blink_ms) not in (int, float) or not 200 <= blink_ms <= 10000:
+        raise ValueError("blink_ms must be a number from 200 to 10000")
+    return [t for t in triggers if t["enabled"]], always_on, blink_ms / 1000
 
 
 def to_state(result, trigger):
@@ -120,12 +124,19 @@ def to_state(result, trigger):
 
 # --- LED ---------------------------------------------------------------
 
+def fade(t):
+    """Brightness (0-1) at point t (0-1) in a blink: fade in, hold, fade out, rest. Squared because eyes aren't linear."""
+    ramp = min(t / 0.2, (0.7 - t) / 0.2, 1)  # 20% in, 30% held, 20% out, 30% off
+    return max(ramp, 0) ** 2
+
+
 class Led(threading.Thread):
     """Runs the pattern. Never sends the VIA save command (09 02), so replugging restores the keyboard's own lighting."""
 
     def __init__(self):
         super().__init__(daemon=True)
         self.triggers = []
+        self.turn = 1.0  # seconds each active trigger gets, split into as many blinks as its severity
         self.states = {}
         self.always_on = None  # steady colour while no trigger is active
         self.resting = False  # True once the LED shows the steady colour (or off)
@@ -133,8 +144,8 @@ class Led(threading.Thread):
         self.stopping = False
         self.dev = None
 
-    def configure(self, triggers, always_on):
-        self.always_on = always_on
+    def configure(self, triggers, always_on, turn):
+        self.always_on, self.turn = always_on, turn
         self.states = {t["name"]: self.states.get(t["name"], "idle") for t in triggers}
         self.triggers = triggers
         self.resting = False
@@ -169,10 +180,18 @@ class Led(threading.Thread):
         return False
 
     def pulse(self, hsv, seconds):
-        self.show(hsv)
-        time.sleep(seconds * 0.6)
-        self.send(7, 2, 1, 0)
-        time.sleep(seconds * 0.4)
+        """One blink that fades in and out instead of switching hard on and off."""
+        hue, saturation, brightness = hsv
+        self.send(7, 2, 4, hue, saturation)
+        start, last = time.perf_counter(), None
+        while (t := (time.perf_counter() - start) / seconds) < 1:
+            level = round(brightness * fade(t))
+            if level != last:
+                self.send(7, 2, 1, level)
+                last = level
+            time.sleep(0.012)
+        if last:
+            self.send(7, 2, 1, 0)
 
     def run(self):
         while not self.stopping:
@@ -188,9 +207,9 @@ class Led(threading.Thread):
                 for t, state in active:
                     if self.stopping:
                         break
-                    pulses = BLINKS[t["blink_waiting" if state == "waiting" else "blink"]]
-                    for _ in range(pulses):
-                        self.pulse(t["hsv"], 0.5 / pulses)
+                    severity = t["severity_waiting" if state == "waiting" else "severity"]
+                    for _ in range(severity):
+                        self.pulse(t["hsv"], self.turn / severity)
                 if active:
                     self.resting = False
                 else:
@@ -241,13 +260,13 @@ class Watcher(threading.Thread):
             return
         self.config_time = mtime
         try:
-            triggers, always_on = load_config(CONFIG.read_text(encoding="utf-8-sig"))
+            triggers, always_on, turn = load_config(CONFIG.read_text(encoding="utf-8-sig"))
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             log.error("config not loaded: %s", e)
             self.notify(f"Config not loaded, keeping the old one. {e}")
             return
         self.triggers = triggers
-        self.led.configure(triggers, always_on)
+        self.led.configure(triggers, always_on, turn)
         log.info("config loaded: %s", ", ".join(t["name"] for t in triggers))
         for t in triggers:
             threading.Thread(target=self.watch, args=(t, triggers), daemon=True).start()

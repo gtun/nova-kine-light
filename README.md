@@ -46,21 +46,21 @@ Right-click the tray icon and choose **Edit config**. Changes apply when you sav
 {
   "always_on": { "color": "#404040", "enabled": false },
   "triggers": [
-    { "name": "backup-failed", "source": "file", "color": "#FF0000", "blink": "double" },
+    { "name": "backup-failed", "source": "file", "color": "#FF0000", "severity": 3 },
     { "name": "site-down", "source": "url", "url": "https://example.com", "on_when": "failure", "color": "#FF00B4" }
   ]
 }
 ```
 
-`always_on` is a steady light for when no trigger is active. Active triggers take turns, half a second each, in the order you list them.
+`always_on` is a steady light for when no trigger is active. Active triggers take turns, one second each, in the order you list them. Set `"blink_ms"` next to `always_on` to change that (default 1000).
 
 | Trigger setting | What it does |
 |---|---|
 | `name` | Your label for it. Each one must be different |
 | `source` | What to check. See the next table |
 | `color` | RGB hex. Darker colours are dimmer |
-| `blink` | `single` (default), `double` or `triple` |
-| `blink_waiting` | The blink for sources that can report "waiting". Default `double` |
+| `severity` | How fast it blinks, 1 (default) to 5. One blink takes 1000 ms divided by this |
+| `severity_waiting` | The same, for sources that can report "waiting". Default 2 |
 | `every` | Seconds between checks |
 | `on_when` | `success` (default) or `failure`, to light up when the check fails instead |
 | `enabled` | `false` switches the trigger off without deleting it |
@@ -71,6 +71,7 @@ Right-click the tray icon and choose **Edit config**. Changes apply when you sav
 | `command` | A Windows command succeeds | `command` |
 | `url` | A web address loads | `url` |
 | `transmission` | A finished torrent is still listed in Transmission | `urls`: a list, tried in order |
+| `home-assistant` | A Home Assistant entity is in a given state | `entity` (or a list of them), then `is` (default `on`), `is_not`, `above` or `below`. Needs a token, see below |
 | `claude-code` | A Claude Code session has finished or needs you | Needs hooks, see below |
 | `claude-desktop` | A Claude desktop chat has finished or needs you. **Experimental** | `waiting_clears_with_notification` |
 
@@ -100,14 +101,32 @@ Then add a trigger that uses it:
 `check` gets the trigger's settings and returns `True` or `False`, or one of these states:
 
 - `"idle"`: no light
-- `"unread"`: the trigger's normal `blink`
-- `"waiting"`: its `blink_waiting`, for something more urgent
+- `"unread"`: the trigger's normal `severity`
+- `"waiting"`: its `severity_waiting`, for something more urgent
 
 Two more functions are optional. `menu()` returns lines for the tray menu as `[(text, link or None)]`, and `clear()` runs when you choose **Clear lights**.
 
 - After changing a source, save the config again to reload it.
 - If `check` raises an error, the light stays off and the error goes to `.nova-kine-light\light.log`.
 - A file with the same name as a built-in source replaces it. The built-in ones in [sources](sources) are good starting points.
+
+## Home Assistant
+
+1. In Home Assistant, click your name, then **Security**, and create a long-lived access token.
+2. Save it with your Home Assistant address as `.nova-kine-light\home-assistant.json`:
+
+   ```json
+   { "url": "http://homeassistant.local:8123", "token": "paste it here" }
+   ```
+
+3. Add triggers for the entities you care about:
+
+   ```json
+   { "name": "garage-open", "source": "home-assistant", "entity": "cover.garage", "is": "open", "color": "#FF0000" },
+   { "name": "washer-idle", "source": "home-assistant", "entity": "sensor.washer_power", "below": 5, "color": "#00FFFF" }
+   ```
+
+The token gives full access to your Home Assistant, so keep that file private.
 
 ## Claude Code
 
@@ -131,7 +150,7 @@ Then add the trigger:
 { "name": "code", "source": "claude-code", "color": "#FF5400" }
 ```
 
-A single blink means a reply is finished, and looking at it turns the light off. A double blink means Claude is waiting for you, and it stays on until you answer.
+A slow blink means a reply is finished, and looking at it turns the light off. A fast blink means Claude is waiting for you, and it stays on until you answer.
 
 `claude-desktop` covers regular chats in the Claude desktop app. The app has no official way to report them, so this pieces it together from Windows notifications and the app's window, and a Claude update could break it. Finished replies are only noticed if your phone's Claude notifications are mirrored to Windows by Phone Link.
 
