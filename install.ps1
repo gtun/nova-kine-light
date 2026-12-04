@@ -38,5 +38,6 @@ $s.TargetPath = Join-Path $dest 'venv\Scripts\pythonw.exe'
 $s.Arguments = '"' + (Join-Path $dest 'app\nova_kine_light.py') + '"'
 $s.WorkingDirectory = $dest
 $s.Save()
-Invoke-Item $link
+# Started by Explorer, not this script: a Claude desktop update closes everything started from a Claude session
+explorer.exe $link
 "Installed to $dest and started. Right-click the tray icon and choose Edit config to set it up."
