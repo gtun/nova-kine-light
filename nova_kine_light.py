@@ -21,6 +21,7 @@ import webbrowser
 from pathlib import Path
 
 from layers import Layers, parse_blinks
+from via import via_open
 
 HOME = Path.home() / ".nova-kine-light"
 CONFIG = HOME / "config.json"
@@ -183,10 +184,12 @@ class Led(threading.Thread):
 
     def pulse(self, hsv, seconds):
         """One blink that fades in and out instead of switching hard on and off."""
+        if via_open():
+            return
         hue, saturation, brightness = hsv
         self.send(7, 2, 4, hue, saturation)
         start, last = time.perf_counter(), None
-        while (t := (time.perf_counter() - start) / seconds) < 1:
+        while (t := (time.perf_counter() - start) / seconds) < 1 and not via_open():
             level = round(brightness * fade(t))
             if level != last:
                 self.send(7, 2, 1, level)
@@ -198,6 +201,13 @@ class Led(threading.Thread):
     def run(self):
         while not self.stopping:
             try:
+                if via_open():
+                    if self.dev:
+                        log.info("VIA is open, pausing")
+                        self.dev.close()
+                        self.dev = None
+                    time.sleep(0.5)
+                    continue
                 if not self.dev and not self.connect():
                     time.sleep(2)
                     continue

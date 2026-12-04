@@ -8,6 +8,8 @@ import logging
 import threading
 import time
 
+from via import via_open
+
 VID, PID, USAGE_PAGE = 0x36B0, 0x3124, 0xFF60
 LAYERS, ROWS, COLS = 4, 5, 12
 KEYS = ROWS * COLS
@@ -113,7 +115,7 @@ class Layers(threading.Thread):
     def run(self):
         while True:
             try:
-                if self.blinks:
+                if self.blinks and not via_open():
                     self.watch()
             except (OSError, ValueError) as e:
                 log.info("layers: %s", e)
@@ -134,7 +136,7 @@ class Layers(threading.Thread):
             tracker = Tracker(self.read_keymap(dev))
             log.info("layers: watching")
             start, count, lit = 0, 0, False
-            while self.blinks:
+            while self.blinks and not via_open():
                 now = time.monotonic()
                 layer = tracker.update(pressed_keys(self.ask(dev, 2, 3)), now)
                 if layer is not None:

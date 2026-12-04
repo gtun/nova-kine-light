@@ -85,7 +85,11 @@ The NumLock light can blink when you switch layers, then turn off. Add this next
 "layer_blinks": { "0": 1, "1": 2, "3": 3 }
 ```
 
-NumLock itself doesn't change. This works for layer keys where you hold one key (`LT` in VIA) and press another (`TO`). If you change those keys in VIA, replug the keyboard.
+NumLock itself doesn't change. This works for layer keys where you hold one key (`LT` in VIA) and press another (`TO`).
+
+## Using VIA
+
+All the lights pause while VIA is open, because VIA can't connect while another program is talking to the keyboard. They start again a couple of seconds after you close it or switch to another tab.
 
 ## Add your own source
 

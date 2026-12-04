@@ -6,6 +6,7 @@ import unittest
 
 import layers
 import nova_kine_light as light
+import via
 from claude_code_hook import step
 
 light.SOURCE_FOLDERS = [light.BUILT_IN]
@@ -102,6 +103,14 @@ class Layers(unittest.TestCase):
         for bad in ({"4": 1}, {"0": "1"}, [1, 2]):
             with self.assertRaises(ValueError):
                 layers.parse_blinks({"layer_blinks": bad})
+
+
+class Via(unittest.TestCase):
+    def test_window_titles(self):
+        for title in ("VIA", "VIA - Google Chrome", "VIA and 3 more pages - Personal - Microsoft Edge"):
+            self.assertTrue(via.is_via(title), title)
+        for title in ("", "VIAduct - Google Chrome", "Flights via Rome - Google Chrome"):
+            self.assertFalse(via.is_via(title), title)
 
 
 class ClaudeCodeHook(unittest.TestCase):
