@@ -85,7 +85,7 @@ The NumLock light can blink when you switch layers, then turn off. Add this next
 "layer_blinks": { "0": 1, "1": 2, "3": 3 }
 ```
 
-NumLock itself doesn't change. This works for layer keys where you hold one key (`LT` in VIA) and press another (`TO`).
+NumLock itself doesn't change. This works for layer keys where you hold one key (`LT` in VIA) and press another (`DF`).
 
 ## Using VIA
 

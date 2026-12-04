@@ -1,7 +1,7 @@
 """Blinks the keyboard's NumLock light when you switch layers.
 
 The keyboard can't say which layer it's on, so this watches for its layer keys: hold a key that
-opens a layer (LT), then press one that switches to a layer (TO). NumLock itself never changes.
+opens a layer (LT), then press one that switches to a layer (DF). NumLock itself never changes.
 """
 import ctypes
 import logging
@@ -41,8 +41,14 @@ class Tracker:
     def __init__(self, keymap):
         self.keymap = keymap  # keycodes: layer * KEYS + position
         self.down = set()
+        self.layer = None  # last layer switched to, None until the first switch
         self.held = None  # (position, layer it opens, when pressed)
         self.target = None  # layer picked, waiting until the LT key counts as held
+
+    def switches_to(self, layer, key):
+        """The layer this key switches to when pressed on the given layer, or None."""
+        code = self.keymap[layer * KEYS + key]
+        return code - 0x5240 if 0x5240 <= code < 0x5240 + LAYERS else None  # DF(layer)
 
     def update(self, down, now):
         """Return the layer just switched to, or None."""
@@ -50,10 +56,12 @@ class Tracker:
         if self.held and self.held[0] not in down:
             self.held = self.target = None
         for key in new:
+            if self.layer is not None and (direct := self.switches_to(self.layer, key)) is not None:
+                self.layer, self.target = direct, None  # the layer has its own DF keys, so nothing needs holding
+                return direct
             if self.held:
-                code = self.keymap[self.held[1] * KEYS + key]
-                if 0x5200 <= code < 0x5200 + LAYERS and self.target is None:  # TO(layer)
-                    self.target = code - 0x5200
+                if (target := self.switches_to(self.held[1], key)) is not None:
+                    self.target = target
             else:
                 codes = [self.keymap[layer * KEYS + key] for layer in range(LAYERS)]
                 opens = [c >> 8 & 15 for c in codes if 0x4000 <= c < 0x4000 + (LAYERS << 8)]  # LT(layer, key)
@@ -61,10 +69,8 @@ class Tracker:
                     self.held = (key, opens[0], now)
         if self.target is None or now - self.held[2] < HOLD:
             return None
-        layer, self.target = self.target, None
-        if layer != self.held[1]:
-            self.held = None  # switching closes the layer that was held open
-        return layer
+        self.layer, self.target = self.target, None
+        return self.layer
 
 
 class NumLockLight:
