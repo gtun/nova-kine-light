@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import layers
 import nova_kine_light as light
@@ -65,6 +66,38 @@ class Config(unittest.TestCase):
         self.assertEqual(light.to_state("waiting", {"on_when": "success"}), "waiting")
         with self.assertRaises(ValueError):
             light.to_state(None, {"on_when": "success"})
+
+
+class Menu(unittest.TestCase):
+    def lines(self, state="unread", source="file", **t):
+        t = {"name": "x", "menu": True, "module": light.load_source(source), **t}
+        return light.menu_lines(t, state)
+
+    def test_name_and_link(self):
+        self.assertEqual(self.lines(), [("x", None)])
+        self.assertEqual(self.lines(link="https://example.com"), [("x", "https://example.com")])
+        self.assertEqual(self.lines(source="url", url="http://a"), [("x", "http://a")])
+
+    def test_hidden(self):
+        self.assertEqual(self.lines(menu=False), [])
+        self.assertEqual(self.lines("idle"), [])
+        with self.assertRaises(ValueError):
+            light.load_config('{"triggers": [{"name": "x", "source": "file", "color": "red", "menu": "no"}]}')
+
+    def test_transmission(self):
+        web = "http://a/transmission/web/"
+        self.assertEqual(self.lines(source="transmission", finished=["ISO"], web=web), [("ISO (downloaded)", web)])
+        many = self.lines(source="transmission", finished=["ISO"] * 12, web=web)
+        self.assertEqual((len(many), many[-1]), (11, ("2 more downloaded", web)))
+
+    def test_home_assistant(self):
+        source = light.load_source("home-assistant")
+        with mock.patch.object(source, "read_login", lambda: {"url": "http://ha/"}), \
+                mock.patch.object(source, "read_entity", lambda e: {"entity_id": e, "state": "open", "attributes": {}}):
+            t = {"entity": "cover.garage", "is": "open"}
+            self.assertTrue(source.check(t))
+            self.assertEqual(self.lines(source="home-assistant", **t),
+                             [("cover.garage: open", "http://ha/history?entity_id=cover.garage")])
 
 
 class Layers(unittest.TestCase):

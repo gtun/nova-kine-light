@@ -64,6 +64,8 @@ Right-click the tray icon and choose **Edit config**. Changes apply when you sav
 | `every` | Seconds between checks |
 | `on_when` | `success` (default) or `failure`, to light up when the check fails instead |
 | `enabled` | `false` switches the trigger off without deleting it |
+| `menu` | `false` keeps the trigger out of the tray menu. Useful for ones that change all the time |
+| `link` | What to open when you click it in the tray menu: a web address, file or folder |
 
 | Source | The light is on while | Settings |
 |---|---|---|
@@ -76,6 +78,16 @@ Right-click the tray icon and choose **Edit config**. Changes apply when you sav
 | `claude-desktop` | A Claude desktop chat has finished or needs you. **Experimental** | `waiting_clears_with_notification` |
 
 `file` is the simplest way to connect another program: have it create the file to turn the light on and delete it to turn it off.
+
+## Tray menu
+
+Right-click the tray icon to see what's blinking. Click an item to go to it:
+
+- **Claude Code:** opens the session in the Claude desktop app. Terminal sessions are listed but can't be opened.
+- **Transmission:** opens its web page.
+- **Home Assistant:** opens the entity's history.
+- **`url`:** opens the address.
+- **Anything else:** opens the trigger's `link`, if it has one.
 
 ## Layer blinks
 
@@ -118,7 +130,7 @@ Then add a trigger that uses it:
 - `"unread"`: the trigger's normal `severity`
 - `"waiting"`: its `severity_waiting`, for something more urgent
 
-Two more functions are optional. `menu()` returns lines for the tray menu as `[(text, link or None)]`, and `clear()` runs when you choose **Clear lights**.
+Two more functions are optional. `menu(trigger)` returns the tray menu lines to show while the light is on, as `[(text, link or None)]`, and `clear()` runs when you choose **Clear lights**.
 
 - After changing a source, save the config again to reload it.
 - If `check` raises an error, the light stays off and the error goes to the log (tray icon > **Open log**).

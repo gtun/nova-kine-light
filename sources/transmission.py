@@ -8,7 +8,7 @@ REQUIRED = ("urls",)  # tried in order, e.g. ["http://192.0.2.10:9091/transmissi
 
 log = logging.getLogger("nova_kine_light")
 session = ""
-BODY = json.dumps({"method": "torrent-get", "arguments": {"fields": ["id", "percentDone", "status"]}}).encode()
+BODY = json.dumps({"method": "torrent-get", "arguments": {"fields": ["name", "percentDone"]}}).encode()
 
 
 def torrents(url):
@@ -27,9 +27,21 @@ def torrents(url):
 
 
 def check(trigger):
+    trigger["finished"] = []
     for url in trigger["urls"]:
         try:
-            return any(t["percentDone"] == 1 for t in torrents(url))
+            trigger["finished"] = [t["name"] for t in torrents(url) if t["percentDone"] == 1]
+            trigger["web"] = url.removesuffix("rpc") + "web/"
+            return bool(trigger["finished"])
         except (OSError, ValueError) as e:
             log.warning("Transmission at %s: %s", url, e)
     return False
+
+
+def menu(trigger):
+    """Finished torrents. Clicking one opens Transmission's web page."""
+    names = trigger["finished"]
+    lines = [f"{name[:60]} (downloaded)" for name in names[:10]]
+    if len(names) > 10:
+        lines.append(f"{len(names) - 10} more downloaded")
+    return [(line, trigger["web"]) for line in lines]

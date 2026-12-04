@@ -66,7 +66,7 @@ def check(trigger):
     return _claude.worst([x[0] for x in flagged])
 
 
-def menu():
+def menu(trigger):
     """Tray lines. Clicking a desktop app session opens it."""
     return [(f"{title[:60]} ({state})", f"claude://claude.ai/epitaxy/{host}" if host else None)
             for state, title, host in flagged]

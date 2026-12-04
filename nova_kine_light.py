@@ -85,7 +85,7 @@ def load_config(text):
             raise
         except Exception as e:
             raise ValueError(f"{name}: source {t.get('source')!r} has an error: {e}") from e
-        t = {"severity": 1, "severity_waiting": 2, "on_when": "success", "enabled": True,
+        t = {"severity": 1, "severity_waiting": 2, "on_when": "success", "enabled": True, "menu": True,
              "every": getattr(module, "EVERY", 30), **t, "module": module}
         for key in ("severity", "severity_waiting"):
             if type(t[key]) is not int or not 1 <= t[key] <= MAX_SEVERITY:
@@ -97,8 +97,9 @@ def load_config(text):
                 raise ValueError(f'{name}: needs "{key}"')
         if type(t["every"]) not in (int, float) or t["every"] < 0.5:
             raise ValueError(f"{name}: every must be at least 0.5 seconds")
-        if type(t["enabled"]) is not bool:
-            raise ValueError(f"{name}: enabled must be true or false, without quotes")
+        for key in ("enabled", "menu"):
+            if type(t[key]) is not bool:
+                raise ValueError(f"{name}: {key} must be true or false, without quotes")
         t["hsv"] = parse_color(t.get("color"))
         if not t["hsv"]:
             raise ValueError(f'{name}: color must be hex like "#FF5400" (not black) or one of {", ".join(COLORS)}')
@@ -123,6 +124,15 @@ def to_state(result, trigger):
     if result not in STATES:
         raise ValueError(f"check() must return True, False or one of {', '.join(STATES)}, not {result!r}")
     return result
+
+
+def menu_lines(trigger, state):
+    """Tray menu lines for a trigger: [(text, link or None)]. Sources can name what's active; otherwise it's the trigger's name."""
+    if state == "idle" or not trigger["menu"]:
+        return []
+    module = trigger["module"]
+    lines = module.menu(trigger) if hasattr(module, "menu") else []
+    return [(text, trigger.get("link") or link) for text, link in lines or [(trigger["name"], None)]]
 
 
 # --- LED ---------------------------------------------------------------
@@ -293,19 +303,21 @@ class Watcher(threading.Thread):
         while self.triggers is triggers:
             try:
                 state, error = to_state(t["module"].check(t), t), None
+                lines = menu_lines(t, state)
             except Exception as e:  # no light if a source fails, but say why in the log
-                state, error = "idle", repr(e)
+                state, error, lines = "idle", repr(e), []
                 if error != last_error:
                     log.exception("%s: check failed", t["name"])
             last_error = error
             if self.triggers is triggers:
                 self.led.set(t["name"], state)
+                t["lines"] = lines
                 self.refresh()
             time.sleep(t["every"])
 
     def menu(self):
-        """Extra tray lines from sources that have them: [(text, link or None)]."""
-        return [item for t in self.triggers if hasattr(t["module"], "menu") for item in t["module"].menu()]
+        """Tray lines for everything that's blinking: [(text, link or None)]."""
+        return [line for t in self.triggers for line in t.get("lines", [])]
 
     def clear(self):
         for t in self.triggers:
@@ -314,7 +326,7 @@ class Watcher(threading.Thread):
 
     def refresh(self):
         with self.lock:
-            shown = (self.menu(), dict(self.led.states))
+            shown = self.menu()
             if shown != self.shown:
                 self.shown = shown
                 self.on_change()
@@ -333,10 +345,8 @@ def run_tray(led, watcher):
         return lambda: webbrowser.open(link)
 
     def menu():
-        for text, link in watcher.menu():
+        for text, link in watcher.menu() or [("Nothing to show", None)]:
             yield pystray.MenuItem(text.replace("&", "&&"), open_link(link) if link else None, enabled=bool(link))
-        active = [f"{n}: {s}" for n, s in led.states.items() if s != "idle"]
-        yield pystray.MenuItem(", ".join(active) or "Nothing to show", None, enabled=False)
         yield pystray.Menu.SEPARATOR
         yield pystray.MenuItem("Clear lights", lambda: watcher.clear())
         yield pystray.MenuItem("Edit config", lambda: os.startfile(CONFIG))

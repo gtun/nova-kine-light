@@ -10,3 +10,7 @@ def check(trigger):
             return True
     except OSError:
         return False
+
+
+def menu(trigger):
+    return [(trigger["name"], trigger["url"])]
