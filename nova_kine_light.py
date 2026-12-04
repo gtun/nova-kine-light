@@ -12,13 +12,15 @@ import importlib.util
 import json
 import logging
 import logging.handlers
+import os
 import re
-import subprocess
 import sys
 import threading
 import time
 import webbrowser
 from pathlib import Path
+
+from layers import Layers, parse_blinks
 
 HOME = Path.home() / ".nova-kine-light"
 CONFIG = HOME / "config.json"
@@ -238,9 +240,9 @@ class Led(threading.Thread):
 class Watcher(threading.Thread):
     """Loads the config, again whenever it's saved, and runs each trigger's check in its own thread."""
 
-    def __init__(self, led):
+    def __init__(self, led, layers):
         super().__init__(daemon=True)
-        self.led = led
+        self.led, self.layers = led, layers
         self.triggers, self.config_time = [], None
         self.notify = lambda message: None
         self.on_change = lambda: None
@@ -260,13 +262,16 @@ class Watcher(threading.Thread):
             return
         self.config_time = mtime
         try:
-            triggers, always_on, turn = load_config(CONFIG.read_text(encoding="utf-8-sig"))
+            text = CONFIG.read_text(encoding="utf-8-sig")
+            triggers, always_on, turn = load_config(text)
+            blinks = parse_blinks(json.loads(text))
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             log.error("config not loaded: %s", e)
             self.notify(f"Config not loaded, keeping the old one. {e}")
             return
         self.triggers = triggers
         self.led.configure(triggers, always_on, turn)
+        self.layers.blinks = blinks
         log.info("config loaded: %s", ", ".join(t["name"] for t in triggers))
         for t in triggers:
             threading.Thread(target=self.watch, args=(t, triggers), daemon=True).start()
@@ -324,7 +329,8 @@ def run_tray(led, watcher):
         yield pystray.MenuItem(", ".join(active) or "Nothing to show", None, enabled=False)
         yield pystray.Menu.SEPARATOR
         yield pystray.MenuItem("Clear lights", lambda: watcher.clear())
-        yield pystray.MenuItem("Edit config", lambda: subprocess.Popen(["notepad.exe", str(CONFIG)]))
+        yield pystray.MenuItem("Edit config", lambda: os.startfile(CONFIG))
+        yield pystray.MenuItem("Open log", lambda: os.startfile(HOME / "light.log"))
         yield pystray.MenuItem("Quit", lambda i: i.stop())
 
     icon = pystray.Icon("nova_kine_light", img, "Nova Kine light", pystray.Menu(menu))
@@ -362,8 +368,10 @@ def main():
     if ctypes.windll.kernel32.GetLastError() == 183:
         log.info("already running")
         return
-    watcher = Watcher(led)
+    layers = Layers()
+    watcher = Watcher(led, layers)
     led.start()
+    layers.start()
     watcher.start()
     try:
         run_tray(led, watcher)

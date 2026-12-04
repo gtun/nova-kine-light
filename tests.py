@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 
+import layers
 import nova_kine_light as light
 from claude_code_hook import step
 
@@ -63,6 +64,44 @@ class Config(unittest.TestCase):
         self.assertEqual(light.to_state("waiting", {"on_when": "success"}), "waiting")
         with self.assertRaises(ValueError):
             light.to_state(None, {"on_when": "success"})
+
+
+class Layers(unittest.TestCase):
+    OPEN, TO3, TO1, TO0 = 24, 57, 58, 59
+
+    def switches(self, *steps):
+        keymap = [0] * layers.LAYERS * layers.KEYS
+        keymap[self.OPEN] = keymap[layers.KEYS + self.OPEN] = 0x4373  # LT(3, F24)
+        for key, layer in ((self.TO3, 3), (self.TO1, 1), (self.TO0, 0)):
+            keymap[3 * layers.KEYS + key] = 0x5200 + layer
+        tracker = layers.Tracker(keymap)
+        found = [tracker.update(set(down), now) for now, down in steps]
+        return [layer for layer in found if layer is not None]
+
+    def test_reads_keys_from_a_real_reply(self):
+        reply = list(bytes.fromhex("0203" + "00000000000001000004").ljust(32, b"\0"))
+        self.assertEqual(layers.pressed_keys(reply), {self.OPEN, self.TO1})
+
+    def test_switch(self):
+        for key, layer in ((self.TO1, 1), (self.TO3, 3), (self.TO0, 0)):
+            self.assertEqual(self.switches((0, [24]), (0.28, [24, key]), (0.4, [24]), (1, [])), [layer])
+
+    def test_quick_press_counts_once_held_long_enough(self):
+        self.assertEqual(self.switches((0, [24]), (0.1, [24, 58]), (0.25, [24, 58]), (0.3, [24])), [1])
+        self.assertEqual(self.switches((0, [24]), (0.1, [24, 58]), (0.15, [58]), (0.5, [])), [])
+
+    def test_only_the_first_button_counts(self):
+        self.assertEqual(self.switches((0, [24]), (0.3, [24, 58]), (0.35, [24, 58, 59]), (0.5, [])), [1])
+
+    def test_ordinary_keys(self):
+        self.assertEqual(self.switches((0, [58]), (0.5, []), (1, [24]), (2, [])), [])
+
+    def test_config(self):
+        self.assertEqual(layers.parse_blinks({"layer_blinks": {"0": 1, "3": 3}}), {0: 1, 3: 3})
+        self.assertEqual(layers.parse_blinks({}), {})
+        for bad in ({"4": 1}, {"0": "1"}, [1, 2]):
+            with self.assertRaises(ValueError):
+                layers.parse_blinks({"layer_blinks": bad})
 
 
 class ClaudeCodeHook(unittest.TestCase):

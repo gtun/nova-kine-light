@@ -77,6 +77,16 @@ Right-click the tray icon and choose **Edit config**. Changes apply when you sav
 
 `file` is the simplest way to connect another program: have it create the file to turn the light on and delete it to turn it off.
 
+## Layer blinks
+
+The NumLock light can blink when you switch layers, then turn off. Add this next to `triggers`, with the number of blinks for each layer. Layers you leave out don't blink:
+
+```json
+"layer_blinks": { "0": 1, "1": 2, "3": 3 }
+```
+
+NumLock itself doesn't change. This works for layer keys where you hold one key (`LT` in VIA) and press another (`TO`). If you change those keys in VIA, replug the keyboard.
+
 ## Add your own source
 
 Save a Python file in `.nova-kine-light\sources`. Its name becomes the source name, so this one, `low_disk.py`, is `"source": "low-disk"`:
@@ -107,7 +117,7 @@ Then add a trigger that uses it:
 Two more functions are optional. `menu()` returns lines for the tray menu as `[(text, link or None)]`, and `clear()` runs when you choose **Clear lights**.
 
 - After changing a source, save the config again to reload it.
-- If `check` raises an error, the light stays off and the error goes to `.nova-kine-light\light.log`.
+- If `check` raises an error, the light stays off and the error goes to the log (tray icon > **Open log**).
 - A file with the same name as a built-in source replaces it. The built-in ones in [sources](sources) are good starting points.
 
 ## Home Assistant
