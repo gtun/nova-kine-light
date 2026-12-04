@@ -89,6 +89,8 @@ Right-click the tray icon to see what's blinking. Click an item to go to it:
 - **`url`:** opens the address.
 - **Anything else:** opens the trigger's `link`, if it has one.
 
+To see how a colour looks on the keyboard, choose **Test a color** and set its RGB or hex value. The light shows it until you close the window.
+
 ## Layer blinks
 
 The NumLock light can blink when you switch layers, then turn off. Add this next to `triggers`, with the number of blinks for each layer. Layers you leave out don't blink:

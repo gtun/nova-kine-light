@@ -14,6 +14,7 @@ import logging
 import logging.handlers
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -152,6 +153,7 @@ class Led(threading.Thread):
         self.turn = 1.0  # seconds each active trigger gets, split into as many blinks as its severity
         self.states = {}
         self.always_on = None  # steady colour while no trigger is active
+        self.preview = None  # colour being tested, shown instead of everything else
         self.resting = False  # True once the LED shows the steady colour (or off)
         self.changed = threading.Event()
         self.stopping = False
@@ -169,6 +171,11 @@ class Led(threading.Thread):
             log.info("%s: %s -> %s", name, self.states[name], state)
             self.states[name] = state
             self.changed.set()
+
+    def test(self, hsv):
+        """Show this colour until called with None."""
+        self.preview = hsv
+        self.changed.set()
 
     def send(self, *data):
         if self.dev.write(bytes([0, *data]).ljust(33, b"\0")) < 0:
@@ -224,10 +231,15 @@ class Led(threading.Thread):
                 while self.dev.read(32):  # drain replies; raises if unplugged
                     pass
                 self.changed.clear()
+                if preview := self.preview:
+                    self.resting = False
+                    self.show(preview)
+                    self.changed.wait(2)
+                    continue
                 active = [(t, self.states.get(t["name"], "idle")) for t in self.triggers]
                 active = [(t, state) for t, state in active if state != "idle"]
                 for t, state in active:
-                    if self.stopping:
+                    if self.stopping or self.preview:
                         break
                     severity = t["severity_waiting" if state == "waiting" else "severity"]
                     for _ in range(severity):
@@ -334,6 +346,20 @@ class Watcher(threading.Thread):
 
 # --- App ---------------------------------------------------------------
 
+def test_color(led):
+    """Open the colour window and show what it picks until it's closed."""
+    if led.preview:
+        return
+    led.test((0, 0, 0))
+    try:
+        window = subprocess.Popen([sys.executable, Path(__file__).with_name("color_test.py")],
+                                  stdout=subprocess.PIPE, text=True)
+        for line in window.stdout:
+            led.test(parse_color(line.strip()) or (0, 0, 0))  # black is off
+    finally:
+        led.test(None)
+
+
 def run_tray(led, watcher):
     import pystray
     from PIL import Image, ImageDraw
@@ -349,6 +375,7 @@ def run_tray(led, watcher):
             yield pystray.MenuItem(text.replace("&", "&&"), open_link(link) if link else None, enabled=bool(link))
         yield pystray.Menu.SEPARATOR
         yield pystray.MenuItem("Clear lights", lambda: watcher.clear())
+        yield pystray.MenuItem("Test a color", lambda: threading.Thread(target=test_color, args=(led,), daemon=True).start())
         yield pystray.MenuItem("Edit config", lambda: os.startfile(CONFIG))
         yield pystray.MenuItem("Open log", lambda: os.startfile(HOME / "light.log"))
         yield pystray.MenuItem("Quit", lambda i: i.stop())

@@ -29,7 +29,7 @@ if (-not (Test-Path $python)) {
 Run $python -m pip install --quiet --disable-pip-version-check -r "$PSScriptRoot\requirements.txt"
 
 Remove-Item "$dest\app\*" -Recurse -Force
-Copy-Item "$PSScriptRoot\nova_kine_light.py", "$PSScriptRoot\layers.py", "$PSScriptRoot\via.py", "$PSScriptRoot\claude_code_hook.py", "$PSScriptRoot\sources" "$dest\app" -Recurse
+Copy-Item "$PSScriptRoot\nova_kine_light.py", "$PSScriptRoot\layers.py", "$PSScriptRoot\via.py", "$PSScriptRoot\color_test.py", "$PSScriptRoot\claude_code_hook.py", "$PSScriptRoot\sources" "$dest\app" -Recurse
 if (-not (Test-Path "$dest\config.json")) { Copy-Item "$PSScriptRoot\config.example.json" "$dest\config.json" }
 if ($ClaudeHooks) { Run $python "$dest\app\claude_code_hook.py" install }
 
