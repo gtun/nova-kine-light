@@ -197,6 +197,17 @@ class ClaudeSources(unittest.TestCase):
         self.assertEqual(desktop.chat_status("LEDs", ["LEDs on keyboard Awaiting answer"]), None)
 
 
+class TrayIcon(unittest.TestCase):
+    def test_follows_the_blink(self):
+        led, looks = light.Led(), []
+        led.dev = mock.Mock(**{"write.return_value": 33})
+        led.set_blink = lambda blink: looks.append(light.icon_look(blink))
+        with mock.patch.object(light, "via_open", return_value=False):
+            led.pulse((14, 255, 200), 0.3)
+        self.assertIn(((14, 255, 200), light.ICON_STEPS), looks)
+        self.assertEqual(looks[-1], (None, 0))
+
+
 class File(unittest.TestCase):
     def test_max_age(self):
         check = light.load_source("file").check

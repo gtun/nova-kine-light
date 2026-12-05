@@ -8,6 +8,7 @@ files in sources/. See README.md.
 """
 import colorsys
 import ctypes
+import functools
 import importlib.util
 import json
 import logging
@@ -156,6 +157,8 @@ class Led(threading.Thread):
         self.preview = None  # colour being tested, shown instead of everything else
         self.resting = False  # True once the LED shows the steady colour (or off)
         self.changed = threading.Event()
+        self.blink = None  # the blink as it looks right now, for the tray icon: (colour, brightness), or None
+        self.blink_changed = threading.Event()
         self.stopping = False
         self.dev = None
 
@@ -199,6 +202,10 @@ class Led(threading.Thread):
                 return True
         return False
 
+    def set_blink(self, blink):
+        self.blink = blink
+        self.blink_changed.set()
+
     def pulse(self, hsv, seconds):
         """One blink that fades in and out instead of switching hard on and off."""
         if via_open():
@@ -210,10 +217,12 @@ class Led(threading.Thread):
             level = round(brightness * fade(t))
             if level != last:
                 self.send(7, 2, 1, level)
+                self.set_blink((hsv, level) if level else None)
                 last = level
             time.sleep(0.012)
         if last:
             self.send(7, 2, 1, 0)
+            self.set_blink(None)
 
     def run(self):
         while not self.stopping:
@@ -253,6 +262,7 @@ class Led(threading.Thread):
                     self.changed.wait(2)
             except (OSError, ValueError) as e:
                 log.info("keyboard disconnected: %s", e)
+                self.set_blink(None)
                 if self.dev:
                     self.dev.close()
                 self.dev = None
@@ -360,12 +370,60 @@ def test_color(led):
         led.test(None)
 
 
+ICON_STEPS = 8  # brightness steps in the tray icon's fade
+
+
+def icon_look(blink):
+    """What the tray icon shows for Led.blink: (colour, step), or (None, 0) between blinks."""
+    if not blink:
+        return None, 0
+    hsv, level = blink
+    step = round((level / hsv[2]) ** 0.5 * ICON_STEPS)  # undoes fade()'s squaring, which screens don't need
+    return (hsv, step) if step else (None, 0)
+
+
+@functools.cache
+def draw_icon(hsv, step):
+    """A circle with grey diagonal lines, which the colour fades in over."""
+    from PIL import Image, ImageChops, ImageDraw
+
+    size, box = (256, 256), (16, 16, 240, 240)  # drawn large and shrunk, for smooth edges
+    circle, lines = Image.new("L", size), Image.new("L", size)
+    ImageDraw.Draw(circle).ellipse(box, fill=255)
+    draw = ImageDraw.Draw(lines)
+    for x in range(-192, 256, 64):
+        draw.line((x, 256, x + 256, 0), fill=255, width=20)
+    lines = ImageChops.multiply(lines, circle)
+    ImageDraw.Draw(lines).ellipse(box, outline=255, width=20)
+
+    img = Image.new("RGBA", size, (128, 128, 128, 0))  # this grey shows on dark and light taskbars
+    img.putalpha(lines)
+    if hsv:
+        hue, saturation, brightness = hsv
+        rgb = colorsys.hsv_to_rgb(hue / 255, saturation / 255, brightness / 200)
+        color = Image.new("RGBA", size, tuple(round(c * 255) for c in rgb) + (0,))
+        color.putalpha(circle.point(lambda a: a * step // ICON_STEPS))
+        img = Image.alpha_composite(img, color)
+    return img.resize((64, 64), Image.LANCZOS)
+
+
 def run_tray(led, watcher):
     import pystray
-    from PIL import Image, ImageDraw
 
-    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    ImageDraw.Draw(img).ellipse((8, 8, 56, 56), fill=(217, 119, 87, 255))
+    class Icon(pystray.Icon):
+        """Loads each image once. pystray would write a temporary file for every step of every blink."""
+        handles = {}
+
+        def _release_icon(self):
+            self._icon_handle = None
+
+        def _assert_icon_handle(self):
+            image = id(self.icon)  # draw_icon keeps its images, so ids stay unique
+            if image not in self.handles:
+                self._icon_handle = None
+                super()._assert_icon_handle()
+                self.handles[image] = self._icon_handle
+            self._icon_handle = self.handles[image]
 
     def open_link(link):
         return lambda: webbrowser.open(link)
@@ -380,13 +438,27 @@ def run_tray(led, watcher):
         yield pystray.MenuItem("Open log", lambda: os.startfile(HOME / "light.log"))
         yield pystray.MenuItem("Quit", lambda i: i.stop())
 
-    icon = pystray.Icon("nova_kine_light", img, "Nova Kine light", pystray.Menu(menu))
+    icon = Icon("nova_kine_light", draw_icon(None, 0), "Nova Kine light", pystray.Menu(menu))
 
     def refresh():
         texts = ", ".join(text for text, _ in watcher.menu())
         icon.title = f"Nova Kine light: {texts}"[:120] if texts else "Nova Kine light"
         icon.update_menu()
 
+    def mirror():
+        """Blink the icon along with the keyboard."""
+        while True:
+            led.blink_changed.wait()
+            led.blink_changed.clear()
+            img = draw_icon(*icon_look(led.blink))
+            if img is not icon.icon:
+                try:
+                    icon.icon = img
+                except OSError:  # Explorer is restarting
+                    pass
+            time.sleep(0.03)
+
+    threading.Thread(target=mirror, daemon=True).start()
     watcher.on_change = refresh
     watcher.notify = lambda message: icon.notify(message[:250], "Nova Kine light")
     icon.run()

@@ -81,7 +81,9 @@ Right-click the tray icon and choose **Edit config**. Changes apply when you sav
 
 ## Tray menu
 
-Right-click the tray icon to see what's blinking. Click an item to go to it:
+The tray icon blinks along with the keyboard, in the same colour. Between blinks it's a grey striped circle.
+
+Right-click it to see what's blinking. Click an item to go to it:
 
 - **Claude Code:** opens the session in the Claude desktop app. Terminal sessions are listed but can't be opened.
 - **Transmission:** opens its web page.
